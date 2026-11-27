@@ -101,6 +101,7 @@ Single steps can be carried out on their own, for example `python scripts/analys
 | `glmm_export.py`, `glmm_fit.py`, `glmm_fit.R` | Poisson GLMM comparator | `results/{allen,organoid_well}/glmm_results.parquet` | 1 h |
 | `diagnostics.py` | Pre-stimulus profile, split-half replication, dispersion, lead time, constrained optimum, detection thresholds, serial dependence | `results/diagnostics/` | 30 min |
 | `higher_rank_and_runtime.py` | Exact 2D rank-2 fiber scaling, five-window midpoint-augmented and interior-window comparisons, Markov-basis MCMC accuracy, and single-core runtime benchmarks | `results/computation/` | 10 min |
+| `computational_validation.py` | FFT vs. direct/mpmath numerical accuracy, algorithmic ablation and peak memory, MCMC connectivity/mixing, matched Legendre-basis GLMM/GLM validation, and timestamp discretization sensitivity | `results/validation/` | 7 min |
 
 Times were measured on a 28-thread desktop.
 

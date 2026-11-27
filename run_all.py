@@ -16,6 +16,7 @@ Stages and approximate times on a 28-thread desktop:
   GLMM comparator (R)         1 h      -> results/{allen,organoid_well}/glmm_results.parquet
   diagnostics                 30 min   -> results/diagnostics
   higher-rank & benchmarks    10 min   -> results/computation
+  computational validation    7 min    -> results/validation
 """
 import argparse
 import subprocess
@@ -65,4 +66,5 @@ if __name__ == '__main__':
     step(PY, SCRIPTS / 'diagnostics.py', *diag)
     if not a.skip_slow:
         step(PY, SCRIPTS / 'higher_rank_and_runtime.py')
+        step(PY, SCRIPTS / 'computational_validation.py')
     print('All stages complete.')
