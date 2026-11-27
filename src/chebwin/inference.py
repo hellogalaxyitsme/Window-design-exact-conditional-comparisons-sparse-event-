@@ -66,24 +66,29 @@ def conditional_variance(X, w, log_response=0.):
     return v[inverse].reshape(X.shape[:-1])
 
 
-def _convolve(a, b):
-    if min(len(a), len(b)) < 64:
+def _convolve(a, b, method='direct'):
+    if method == 'direct':
         out = np.convolve(a, b)
+    elif method == 'fft':
+        if min(len(a), len(b)) < 64:
+            out = np.convolve(a, b)
+        else:
+            out = fftconvolve(a, b)
+            out[out < 0] = 0
     else:
-        out = fftconvolve(a, b)
-        out[out < 0] = 0
+        raise ValueError(f'Unknown convolution method: {method}')
     s = out.sum()
     return out / s if s > 0 else out
 
 
-def _power_conv(p, c):
+def _power_conv(p, c, method='direct'):
     result = np.array([1.]); base = p
     while c:
         if c & 1:
-            result = _convolve(result, base)
+            result = _convolve(result, base, method=method)
         c >>= 1
         if c:
-            base = _convolve(base, base)
+            base = _convolve(base, base, method=method)
     return result
 
 
@@ -98,12 +103,14 @@ def trial_pmfs(X, w, log_response=0.):
     return out
 
 
-def exact_test(X, w, alternative='two-sided'):
+def exact_test(X, w, alternative='two-sided', method='direct'):
     """Exact conditional test of R = 1 for one unit (rows are trials).
 
     Returns p-value, number of informative trials and summed conditional
     information. The statistic is the summed response count, equivalently
-    S = sum t_i with observed value 0.
+    S = sum t_i with observed value 0. Uses direct convolution by default
+    ('direct'); pass method='fft' to enable optional FFT acceleration when
+    both convolved supports reach length 64.
     """
     X = _check(X, w)
     pieces = trial_pmfs(X, w)
@@ -114,7 +121,7 @@ def exact_test(X, w, alternative='two-sided'):
     for lo, p, c in pieces:
         t = np.arange(lo, lo + len(p))
         m = p @ t; mean += c * m; var += c * (p @ (t - m) ** 2)
-        dist = _convolve(dist, _power_conv(p, c))
+        dist = _convolve(dist, _power_conv(p, c, method=method), method=method)
         lo_total += c * lo
     # The summed response count equals its observed value plus w_k S (w_k > 0),
     # with the observed configuration at S = 0. Hence
@@ -177,8 +184,12 @@ def robust_score_test(X, w, alternative='two-sided', df_correction=True):
     return dict(p=float(min(1., p)), informative=n_inf, z=float(z), dispersion=float(ss / V[active].sum()))
 
 
-def analyze(X, w):
-    """Exact conditional test and robust score test from a single pass over the fibers."""
+def analyze(X, w, method='direct'):
+    """Exact conditional test and robust score test from a single pass over the fibers.
+
+    Uses direct convolution by default (method='direct'); pass method='fft' for
+    optional FFT acceleration when both convolved supports have length at least 64.
+    """
     from scipy.stats import t as tdist
     X = _check(X, w)
     u, inverse, counts = _unique_rows(X)
@@ -192,7 +203,7 @@ def analyze(X, w):
         t = np.arange(lo, lo + len(p)); m = p @ t; s2 = p @ (t - m) ** 2
         mean += c * m; var += c * s2; n_inf += int(c)
         score[i] = -w[-1] * m; v[i] = s2 * w[-1] ** 2
-        dist = _convolve(dist, _power_conv(p, int(c))); lo_total += int(c) * lo
+        dist = _convolve(dist, _power_conv(p, int(c), method=method), method=method); lo_total += int(c) * lo
     out = dict(informative=n_inf, information=float(var * w[-1] ** 2))
     if n_inf == 0:
         out.update(p_exact=1., z=0., p_robust=1., z_robust=0., dispersion=np.nan)

@@ -186,13 +186,18 @@ def run_fft_accuracy():
     orig_conv = ci._convolve
     prod_fft_counter = [0]
 
-    def instrumented_conv(a, b):
-        if min(len(a), len(b)) < 64:
+    def instrumented_conv(a, b, method='direct'):
+        if method == 'direct':
             out = np.convolve(a, b)
+        elif method == 'fft':
+            if min(len(a), len(b)) < 64:
+                out = np.convolve(a, b)
+            else:
+                prod_fft_counter[0] += 1
+                out = fftconvolve(a, b)
+                out[out < 0] = 0
         else:
-            prod_fft_counter[0] += 1
-            out = fftconvolve(a, b)
-            out[out < 0] = 0
+            raise ValueError(f'Unknown method: {method}')
         s = out.sum()
         return out / s if s > 0 else out
 
@@ -219,7 +224,7 @@ def run_fft_accuracy():
                 mu[:, -1] *= R
                 X = rng.poisson(mu)
                 prod_fft_counter[0] = 0
-                p_prod = analyze(X, w_ch)['p_exact']
+                p_prod = analyze(X, w_ch, method='fft')['p_exact']
                 prod_ffts = prod_fft_counter[0]
                 p_dir, supp_len = _direct_convolve_unit(X, w_ch)
                 p_ff, fc, fn = _forced_fft_unit(X, w_ch)
@@ -276,6 +281,27 @@ def run_fft_accuracy():
         _summ(df, 'All 160 units'),
     ])
     summary.to_csv(OUT / 'fft_accuracy.csv', index=False)
+
+    # Analytical 500-trial identical-fiber extreme-tail stress test (exact p = 2^-499)
+    X_stress = np.tile(np.array([0, 2, 0, 1], dtype=np.int64), (500, 1))
+    p_stress_exact = 2.0 ** -499
+    p_stress_direct = analyze(X_stress, w_ch, method='direct')['p_exact']
+    p_stress_fft = analyze(X_stress, w_ch, method='fft')['p_exact']
+    p_stress_forced, _, _ = _forced_fft_unit(X_stress, w_ch)
+
+    stress_rows = [
+        dict(mode='analytical_reference', p_value=p_stress_exact, abs_err=0.0, rel_err=0.0),
+        dict(mode='direct_default', p_value=p_stress_direct,
+             abs_err=abs(p_stress_direct - p_stress_exact),
+             rel_err=abs(p_stress_direct - p_stress_exact) / p_stress_exact),
+        dict(mode='optional_fft_threshold64', p_value=p_stress_fft,
+             abs_err=abs(p_stress_fft - p_stress_exact),
+             rel_err=abs(p_stress_fft - p_stress_exact) / p_stress_exact),
+        dict(mode='forced_fft_all_steps', p_value=p_stress_forced,
+             abs_err=abs(p_stress_forced - p_stress_exact),
+             rel_err=abs(p_stress_forced - p_stress_exact) / p_stress_exact),
+    ]
+    pd.DataFrame(stress_rows).to_csv(OUT / 'fft_stress_test.csv', index=False)
     return summary
 
 
@@ -630,8 +656,90 @@ def run_discretization_sensitivity():
     return df
 
 
+def run_corpus_direct_verification():
+    """Verify exact p-values, alpha=0.05 rejections, and 5% BH discoveries across all
+    real-data count arrays under method='direct' vs. optional method='fft'.
+    """
+    import chebwin.inference as ci
+    from scipy.stats import false_discovery_control
+
+    OUT.mkdir(parents=True, exist_ok=True)
+    w_map = {
+        'equal_d2': kernel(equal_nodes(2)),
+        'chebyshev_d2': kernel(chebyshev_nodes(2)),
+    }
+
+    def check_session(f, layout, dname):
+        key = f'{layout}__{dname}'
+        z = np.load(f)
+        if key not in z.files:
+            return None
+        X_all = z[key]
+        w = w_map[dname]
+        p_dir = np.empty(X_all.shape[0])
+        p_fft = np.empty(X_all.shape[0])
+        fft_units = 0
+        fft_calls = 0
+        orig = ci._convolve
+        for i in range(X_all.shape[0]):
+            X = X_all[i]
+            p_dir[i] = ci.exact_test(X, w, method='direct')['p']
+            calls = [0]
+
+            def spy(a, b, method='direct'):
+                if method == 'fft' and min(len(a), len(b)) >= 64:
+                    calls[0] += 1
+                return orig(a, b, method=method)
+
+            ci._convolve = spy
+            try:
+                p_fft[i] = ci.exact_test(X, w, method='fft')['p']
+            finally:
+                ci._convolve = orig
+            if calls[0] > 0:
+                fft_units += 1
+                fft_calls += calls[0]
+        return p_dir, p_fft, fft_units, fft_calls
+
+    jobs = [
+        ('allen', 'placebo', 'chebyshev_d2'),
+        ('allen', 'stimulus', 'chebyshev_d2'),
+        ('allen', 'stimulus', 'equal_d2'),
+        ('mouse', 'placebo', 'chebyshev_d2'),
+        ('mouse', 'stimulus', 'chebyshev_d2'),
+        ('mouse', 'stimulus', 'equal_d2'),
+        ('organoid_well', 'placebo', 'chebyshev_d2'),
+        ('organoid', 'placebo', 'chebyshev_d2'),
+    ]
+    rows = []
+    for ds, layout, dname in jobs:
+        files = sorted((ROOT / 'results' / ds).glob('*/counts.npz'))
+        if not files:
+            continue
+        res = Parallel(n_jobs=12)(delayed(check_session)(f, layout, dname) for f in files)
+        res = [r for r in res if r is not None]
+        p_dir = np.concatenate([r[0] for r in res])
+        p_fft = np.concatenate([r[1] for r in res])
+        rows.append(dict(
+            dataset=ds, layout=layout, design=dname, n_units=len(p_dir),
+            fft_units=sum(r[2] for r in res),
+            fft_calls=sum(r[3] for r in res),
+            max_abs_diff=float(np.max(np.abs(p_dir - p_fft))),
+            rej05_dir_pct=round(100.0 * float(np.mean(p_dir <= 0.05)), 4),
+            rej05_fft_pct=round(100.0 * float(np.mean(p_fft <= 0.05)), 4),
+            dec_diff_05=int(np.sum((p_dir <= 0.05) != (p_fft <= 0.05))),
+            bh05_dir_pct=round(100.0 * float(np.mean(false_discovery_control(p_dir) <= 0.05)), 4),
+            bh05_fft_pct=round(100.0 * float(np.mean(false_discovery_control(p_fft) <= 0.05)), 4),
+            dec_diff_bh=int(np.sum((false_discovery_control(p_dir) <= 0.05) != (false_discovery_control(p_fft) <= 0.05))),
+        ))
+    df = pd.DataFrame(rows)
+    df.to_csv(OUT / 'corpus_direct_verification.csv', index=False)
+    return df
+
+
 if __name__ == '__main__':
     run_fft_accuracy()
+    run_corpus_direct_verification()
     run_ablation_and_memory()
     run_mcmc_connectivity_and_mixing()
     run_glmm_matched_validation()

@@ -125,6 +125,22 @@ def test_hoel_levine_is_not_floor_optimal():
     assert event_floor(nodes) > 3
 
 
+def test_direct_default_extreme_tail():
+    from chebwin.inference import analyze
+    w = kernel(chebyshev_nodes(2))
+    X = np.tile(np.array([0, 2, 0, 1], dtype=np.int64), (500, 1))
+    ref = 2.0 ** -499
+    p_dir = exact_test(X, w)['p']
+    p_ana = analyze(X, w)['p_exact']
+    assert np.isclose(p_dir, ref, rtol=1e-12, atol=0.0)
+    assert np.isclose(p_ana, ref, rtol=1e-12, atol=0.0)
+    # Optional FFT mode remains selectable and matches ordinary p-values
+    rng = np.random.default_rng(11)
+    X2 = rng.poisson(2.0, size=(200, 4))
+    assert np.isclose(analyze(X2, w, method='direct')['p_exact'],
+                      analyze(X2, w, method='fft')['p_exact'], atol=1e-12)
+
+
 if __name__ == '__main__':
     for name, f in list(globals().items()):
         if name.startswith('test_'):

@@ -1,0 +1,4 @@
+mode,p_value,abs_err,rel_err
+analytical_reference,6.10987272699921e-151,0.0,0.0
+direct_default,6.10987272699921e-151,0.0,0.0
+optional_fft_threshold64,0.0,6.10987272699921e-151,1.0
