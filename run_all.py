@@ -15,6 +15,7 @@ Stages and approximate times on a 28-thread desktop:
   analyses of recordings      40 min   -> results/*/unit_results.parquet
   GLMM comparator (R)         1 h      -> results/{allen,organoid_well}/glmm_results.parquet
   diagnostics                 30 min   -> results/diagnostics
+  higher-rank & benchmarks    10 min   -> results/computation
 """
 import argparse
 import subprocess
@@ -62,4 +63,6 @@ if __name__ == '__main__':
     # psth needs the mouse spike times and lead the Allen NWB files; both are available only with --from-raw
     diag = ['splithalf', 'dispersion', 'optimum', 'thresholds', 'cubic', 'dependence'] + (['psth', 'lead'] if a.from_raw else [])
     step(PY, SCRIPTS / 'diagnostics.py', *diag)
+    if not a.skip_slow:
+        step(PY, SCRIPTS / 'higher_rank_and_runtime.py')
     print('All stages complete.')

@@ -1,18 +1,20 @@
-# Window design for exact conditional comparisons of sparse event counts under polynomial drift
+# Chebyshev--Lobatto window designs and exact fiber computation for sparse event counts under polynomial drift
 
 Code and derived data for the analyses of the article:
 
 * event floors, integer kernels and the information of window designs for exact
-  conditional inference under polynomial background drift (Chebyshev–Lobatto,
-  equally spaced and Hoel–Levine designs);
+  conditional inference under polynomial background drift (Chebyshev--Lobatto,
+  equally spaced and Hoel--Levine designs);
 * exact retention probabilities and expected conditional information under event loss;
+* exact fiber cardinality scaling, higher-rank (five-window midpoint-augmented) and
+  interior-window comparisons, and single-core runtime scalability benchmarks;
 * the simulation study of size and power;
 * the analyses of three public data sets: cortical responses to electrical
   stimulation in mice (DANDI 000774), the Allen Brain Observatory Visual Coding
   Neuropixels survey (DANDI 000021) and continuous recordings from human cerebral
   organoids (King's College London);
 * the conventional comparators (pooled Poisson regression with cluster-robust
-  variance, Poisson GLMM, Wilcoxon signed-rank test) and the diagnostics.
+  variance, Poisson GLMM, Markov-basis MCMC, Wilcoxon signed-rank test) and the diagnostics.
 
 The package `chebwin` implements design construction, the exact conditional test,
 the conditional score test with sandwich variance and conditional estimation of the
@@ -98,6 +100,7 @@ Single steps can be carried out on their own, for example `python scripts/analys
 | `analyse_recordings.py <data set>` | All designs and comparators for every unit, null and semi-synthetic responses, real responses | `results/<data set>/unit_results.parquet` | 40 min |
 | `glmm_export.py`, `glmm_fit.py`, `glmm_fit.R` | Poisson GLMM comparator | `results/{allen,organoid_well}/glmm_results.parquet` | 1 h |
 | `diagnostics.py` | Pre-stimulus profile, split-half replication, dispersion, lead time, constrained optimum, detection thresholds, serial dependence | `results/diagnostics/` | 30 min |
+| `higher_rank_and_runtime.py` | Exact 2D rank-2 fiber scaling, five-window midpoint-augmented and interior-window comparisons, Markov-basis MCMC accuracy, and single-core runtime benchmarks | `results/computation/` | 10 min |
 
 Times were measured on a 28-thread desktop.
 

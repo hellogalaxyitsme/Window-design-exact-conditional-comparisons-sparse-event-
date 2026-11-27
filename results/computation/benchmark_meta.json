@@ -1,0 +1,22 @@
+{
+  "platform": "Windows-11-10.0.26200-SP0",
+  "processor": "Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",
+  "python": "3.12.10",
+  "corpus_single_core": {
+    "allen": {
+      "units": 6801,
+      "unit_trials": 4027332,
+      "single_core_s": 69.83975179999834,
+      "ms_per_unit": 10.269041582120032
+    },
+    "mouse": {
+      "units": 3046,
+      "unit_trials": 4339327,
+      "single_core_s": 35.23470879998058,
+      "ms_per_unit": 11.567534077472285
+    }
+  },
+  "mcmc_median_abs_err": 0.019071497193376752,
+  "mcmc_max_abs_err": 0.0995165986556078,
+  "mcmc_rmse": 0.030233981506668194
+}
