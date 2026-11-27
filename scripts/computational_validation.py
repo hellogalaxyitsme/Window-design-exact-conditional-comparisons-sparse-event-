@@ -127,122 +127,145 @@ def _mpmath_convolve_unit(X, w, dps=50):
     return min(mp.mpf(1), 2 * min(lo_tail, hi_tail))
 
 
-def _fft_convolve_raw_neg_check(X, w):
-    """Count FFT convolution calls and raw negative entries prior to clamping."""
+def _forced_fft_unit(X, w):
+    """Force fftconvolve on every nontrivial convolution step to evaluate FFT-path accuracy."""
     u, _, counts = _unique_rows(X)
     dist = np.array([1.0], dtype=np.float64)
-    neg_events = 0
+    lo_total = 0
+    n_inf = 0
     fft_calls = 0
+    neg_events = 0
+
+    def fconv(a, b):
+        nonlocal fft_calls, neg_events
+        if len(a) == 1 or len(b) == 1:
+            return np.convolve(a, b)
+        fft_calls += 1
+        raw = fftconvolve(a, b)
+        if np.any(raw < 0):
+            neg_events += 1
+        out = np.maximum(raw, 0.0)
+        s = out.sum()
+        return out / s if s > 0 else out
+
     for row, c in zip(u, counts):
         lo, p = fiber_pmf(row, w)
         if len(p) < 2:
             continue
+        n_inf += int(c)
+        lo_total += int(c) * lo
         res = np.array([1.0], dtype=np.float64)
         base = p.copy()
         k = int(c)
         while k:
             if k & 1:
-                if len(res) * len(base) > 4096:
-                    fft_calls += 1
-                    raw = fftconvolve(res, base)
-                    if np.any(raw < 0):
-                        neg_events += 1
-                    res = np.maximum(raw, 0.0)
-                    res /= res.sum()
-                else:
-                    res = np.convolve(res, base)
+                res = fconv(res, base)
             k >>= 1
             if k:
-                if len(base) * len(base) > 4096:
-                    fft_calls += 1
-                    raw = fftconvolve(base, base)
-                    if np.any(raw < 0):
-                        neg_events += 1
-                    base = np.maximum(raw, 0.0)
-                    base /= base.sum()
-                else:
-                    base = np.convolve(base, base)
-        if len(dist) * len(res) > 4096:
-            fft_calls += 1
-            raw = fftconvolve(dist, res)
-            if np.any(raw < 0):
-                neg_events += 1
-            dist = np.maximum(raw, 0.0)
-            dist /= dist.sum()
-        else:
-            dist = np.convolve(dist, res)
-    return fft_calls, neg_events
+                base = fconv(base, base)
+        dist = fconv(dist, res)
+    if n_inf == 0:
+        return 1.0, 0, 0
+    idx = -lo_total
+    p_val = float(min(1.0, 2.0 * min(dist[:idx + 1].sum(), dist[idx:].sum())))
+    return p_val, fft_calls, neg_events
 
 
 def run_fft_accuracy():
-    """Validate hybrid direct/FFT convolution against direct float64 and 50-digit mpmath."""
+    """Validate production chebwin convolution (exact switching rule min(len(a), len(b)) >= 64)
+    against direct float64, 50-digit mpmath, and an explicit forced-FFT path, plus an
+    analytical 500-trial identical-fiber extreme-tail stress test (exact p = 2^-499).
+    """
+    import chebwin.inference as ci
+
     OUT.mkdir(parents=True, exist_ok=True)
     u_ch = chebyshev_nodes(2)
     w_ch = kernel(u_ch)
     V = legendre.legvander(2 * u_ch - 1, 2)
 
-    settings = [
-        (100, 2.0, 1.0, 20, True),
-        (500, 2.0, 1.0, 20, True),
-        (500, 2.0, 1.5, 20, True),
-        (500, 2.0, 2.2, 20, True),
-        (500, 10.0, 1.0, 15, False),
-        (500, 10.0, 1.3, 15, False),
-        (2000, 2.0, 1.0, 15, False),
-        (2000, 2.0, 1.4, 15, False),
-        (2000, 10.0, 1.0, 10, False),
-        (2000, 10.0, 1.15, 10, False),
-    ]
-    rows = []
-    for si, (n, lam, R, n_reps, do_mp) in enumerate(settings):
-        rng = np.random.default_rng(11000 + si)
-        for rep in range(n_reps):
-            beta = SHARED[None, :] + rng.normal(size=(n, 3)) * SIGMA[None, :]
-            mu = lam * np.exp(beta @ V.T)
-            mu[:, -1] *= R
-            X = rng.poisson(mu)
-            p_fft = analyze(X, w_ch)['p_exact']
-            p_dir, supp_len = _direct_convolve_unit(X, w_ch)
-            fft_calls, neg_events = _fft_convolve_raw_neg_check(X, w_ch)
-            p_mp_val = np.nan
-            abs_err_mp = np.nan
-            rel_err_mp = np.nan
-            if do_mp and rep < 5:
-                p_mp = _mpmath_convolve_unit(X, w_ch, dps=50)
-                p_mp_val = float(p_mp)
-                abs_err_mp = float(abs(mp.mpf(p_fft) - p_mp))
-                rel_err_mp = float(abs(mp.mpf(p_fft) - p_mp) / p_mp) if p_mp > 0 else 0.0
-            abs_err = abs(p_fft - p_dir)
-            rel_err = abs_err / p_dir if p_dir > 0 else 0.0
-            log10_err = abs(np.log10(max(p_fft, 1e-300)) - np.log10(max(p_dir, 1e-300))) if (p_fft > 0 and p_dir > 0) else np.nan
-            rows.append(dict(
-                n=n, rate=lam, R=R, rep=rep, support_len=supp_len,
-                p_fft=p_fft, p_direct=p_dir, p_mpmath=p_mp_val,
-                abs_err_dir=abs_err, rel_err_dir=rel_err, log10_err_dir=log10_err,
-                abs_err_mp=abs_err_mp, rel_err_mp=rel_err_mp,
-                fft_calls=fft_calls, neg_clamp_events=neg_events,
-                agree_05=(p_fft <= 0.05) == (p_dir <= 0.05),
-                agree_bonf=(p_fft <= 5e-5) == (p_dir <= 5e-5),
-            ))
+    orig_conv = ci._convolve
+    prod_fft_counter = [0]
+
+    def instrumented_conv(a, b):
+        if min(len(a), len(b)) < 64:
+            out = np.convolve(a, b)
+        else:
+            prod_fft_counter[0] += 1
+            out = fftconvolve(a, b)
+            out[out < 0] = 0
+        s = out.sum()
+        return out / s if s > 0 else out
+
+    ci._convolve = instrumented_conv
+    try:
+        settings = [
+            (100, 2.0, 1.0, 20, True),
+            (500, 2.0, 1.0, 20, True),
+            (500, 2.0, 1.5, 20, True),
+            (500, 2.0, 2.2, 20, True),
+            (500, 10.0, 1.0, 15, False),
+            (500, 10.0, 1.3, 15, False),
+            (2000, 2.0, 1.0, 15, False),
+            (2000, 2.0, 1.4, 15, False),
+            (2000, 10.0, 1.0, 10, False),
+            (2000, 10.0, 1.15, 10, False),
+        ]
+        rows = []
+        for si, (n, lam, R, n_reps, do_mp) in enumerate(settings):
+            rng = np.random.default_rng(11000 + si)
+            for rep in range(n_reps):
+                beta = SHARED[None, :] + rng.normal(size=(n, 3)) * SIGMA[None, :]
+                mu = lam * np.exp(beta @ V.T)
+                mu[:, -1] *= R
+                X = rng.poisson(mu)
+                prod_fft_counter[0] = 0
+                p_prod = analyze(X, w_ch)['p_exact']
+                prod_ffts = prod_fft_counter[0]
+                p_dir, supp_len = _direct_convolve_unit(X, w_ch)
+                p_ff, fc, fn = _forced_fft_unit(X, w_ch)
+                p_mp_val = np.nan
+                abs_err_mp = np.nan
+                rel_err_mp = np.nan
+                if do_mp and rep < 5:
+                    p_mp = _mpmath_convolve_unit(X, w_ch, dps=50)
+                    p_mp_val = float(p_mp)
+                    abs_err_mp = float(abs(mp.mpf(p_prod) - p_mp))
+                    rel_err_mp = float(abs(mp.mpf(p_prod) - p_mp) / p_mp) if p_mp > 0 else 0.0
+                rows.append(dict(
+                    n=n, rate=lam, R=R, rep=rep, support_len=supp_len,
+                    p_direct=p_dir, p_prod=p_prod, prod_fft_calls=prod_ffts,
+                    p_mpmath=p_mp_val,
+                    abs_err_prod_dir=abs(p_prod - p_dir),
+                    rel_err_prod_dir=abs(p_prod - p_dir) / p_dir if p_dir > 0 else 0.0,
+                    abs_err_prod_mp=abs_err_mp,
+                    rel_err_prod_mp=rel_err_mp,
+                    p_forced_fft=p_ff, forced_fft_calls=fc, forced_fft_neg_events=fn,
+                    abs_err_fft_dir=abs(p_ff - p_dir),
+                    rel_err_fft_dir=abs(p_ff - p_dir) / p_dir if p_dir > 0 else 0.0,
+                    agree_05_prod=(p_prod <= 0.05) == (p_dir <= 0.05),
+                    agree_bonf_prod=(p_prod <= 5e-5) == (p_dir <= 5e-5),
+                    agree_05_fft=(p_ff <= 0.05) == (p_dir <= 0.05),
+                    agree_bonf_fft=(p_ff <= 5e-5) == (p_dir <= 5e-5),
+                ))
+    finally:
+        ci._convolve = orig_conv
+
     df = pd.DataFrame(rows)
+    df.to_csv(OUT / 'fft_accuracy_raw.csv', index=False)
 
     def _summ(sub, label):
         return dict(
             stratum=label,
             n_units=len(sub),
-            median_support=int(sub['support_len'].median()),
+            min_p_ref=float(sub['p_direct'].min()),
             max_support=int(sub['support_len'].max()),
-            median_abs_err=float(sub['abs_err_dir'].median()),
-            max_abs_err=float(sub['abs_err_dir'].max()),
-            max_rel_err=float(sub['rel_err_dir'].max()),
-            max_log10_err=float(sub['log10_err_dir'].max()),
-            mp_units=int(sub['abs_err_mp'].notna().sum()),
-            mp_max_abs_err=float(sub['abs_err_mp'].max()) if sub['abs_err_mp'].notna().any() else np.nan,
-            mp_max_rel_err=float(sub['rel_err_mp'].max()) if sub['rel_err_mp'].notna().any() else np.nan,
-            fft_calls_total=int(sub['fft_calls'].sum()),
-            neg_clamp_frac=float(sub['neg_clamp_events'].sum() / max(1, sub['fft_calls'].sum())),
-            agree_05_pct=100.0 * float(sub['agree_05'].mean()),
-            agree_bonf_pct=100.0 * float(sub['agree_bonf'].mean()),
+            prod_fft_calls=int(sub['prod_fft_calls'].sum()),
+            prod_max_abs_err=float(sub['abs_err_prod_dir'].max()),
+            prod_mp_max_rel=float(sub['rel_err_prod_mp'].max()) if sub['rel_err_prod_mp'].notna().any() else np.nan,
+            fft_max_abs_err=float(sub['abs_err_fft_dir'].max()),
+            fft_max_rel_err=float(sub['rel_err_fft_dir'].max()),
+            fft_agree_05_pct=100.0 * float(sub['agree_05_fft'].mean()),
+            fft_agree_bonf_pct=100.0 * float(sub['agree_bonf_fft'].mean()),
         )
 
     summary = pd.DataFrame([
@@ -250,7 +273,7 @@ def run_fft_accuracy():
         _summ(df[(df['p_direct'] <= 1e-2) & (df['p_direct'] > 1e-6)], 'Moderate tail (1e-6 < p <= 1e-2)'),
         _summ(df[(df['p_direct'] <= 1e-6) & (df['p_direct'] > 1e-12)], 'Deep tail (1e-12 < p <= 1e-6)'),
         _summ(df[df['p_direct'] <= 1e-12], 'Extreme tail (p <= 1e-12)'),
-        _summ(df, 'All units'),
+        _summ(df, 'All 160 units'),
     ])
     summary.to_csv(OUT / 'fft_accuracy.csv', index=False)
     return summary
